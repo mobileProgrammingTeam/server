@@ -19,7 +19,7 @@ public class AdminApiController {
 
     public record OperationsSettingsRequest(@jakarta.validation.constraints.Min(1) @jakarta.validation.constraints.Max(60) int staleMinutes,
             @jakarta.validation.constraints.Min(2) @jakarta.validation.constraints.Max(240) int offlineMinutes,
-            @jakarta.validation.constraints.Pattern(regexp="MEDIUM|HIGH|CRITICAL") String alertSeverity) { }
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Pattern(regexp="MEDIUM|HIGH|CRITICAL") String alertSeverity) { }
 
     @GetMapping("/settings")
     public SafetyService.OperationsSettings settings() { return service.operationsSettings(); }
@@ -34,18 +34,27 @@ public class AdminApiController {
     public record ZoneAssignmentRequest(Long zoneId) { }
     @GetMapping("/zones") public java.util.List<SafetyService.ZoneSummary> zones(){return service.zones();}
     @PostMapping("/zones") public ResponseEntity<SafetyService.ZoneSummary> createZone(@Valid @RequestBody ZoneRequest request){return ResponseEntity.status(201).body(service.createZone(request.name()));}
-    @GetMapping("/zones/{zoneId}") public SafetyService.ZoneSummary zone(@PathVariable long zoneId){return service.zone(zoneId);}
+    @GetMapping("/zones/{zoneId}") public SafetyService.ZoneSummary zone(@PathVariable long zoneId){var zone=service.zone(zoneId);if(zone==null)throw org.example.workersafety_server.exception.ApiException.notFound("ZONE_NOT_FOUND","구역을 찾을 수 없습니다.");return zone;}
     @PatchMapping("/zones/{zoneId}") public SafetyService.ZoneSummary updateZone(@PathVariable long zoneId,@Valid @RequestBody ZoneRequest request){return service.updateZone(zoneId,request.name());}
     @DeleteMapping("/zones/{zoneId}") public ResponseEntity<Void> deleteZone(@PathVariable long zoneId){service.deleteZone(zoneId);return ResponseEntity.noContent().build();}
     @PatchMapping("/workers/{workerId}/zone") public ResponseEntity<Void> assignZone(@PathVariable long workerId,@RequestBody ZoneAssignmentRequest request){service.assignWorkerZone(workerId,request.zoneId());return ResponseEntity.noContent().build();}
 
     public record AdminCreateRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=80) String loginId,
-            @jakarta.validation.constraints.Pattern(regexp="ADMIN|VIEWER") String role) { }
-    public record RoleUpdateRequest(@jakarta.validation.constraints.Pattern(regexp="ADMIN|VIEWER") String role) { }
+            @jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Pattern(regexp="ADMIN|VIEWER") String role) { }
+    public record RoleUpdateRequest(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Pattern(regexp="ADMIN|VIEWER") String role) { }
     public record EnabledUpdateRequest(Boolean enabled) { }
 
     @GetMapping("/admins")
     public java.util.List<SafetyService.AdminSummary> admins() { return service.admins(); }
+
+    @PatchMapping("/me/password")
+    public ResponseEntity<Void> changeMyPassword(@Valid @RequestBody PasswordChange request, Authentication authentication,
+                                                  jakarta.servlet.http.HttpServletRequest servletRequest) {
+        service.changeAdminPassword(authentication.getName(), request);
+        var session = servletRequest.getSession(false);
+        if (session != null) session.invalidate();
+        return ResponseEntity.noContent().build();
+    }
 
     @PostMapping("/admins")
     public ResponseEntity<SafetyService.AdminCreated> createAdmin(@Valid @RequestBody AdminCreateRequest request) {
@@ -76,35 +85,20 @@ public class AdminApiController {
     public EventInfo event(@PathVariable long eventId) { return service.event(eventId); }
     @GetMapping("/reports")
     public PageResponse<EventInfo> reports(@RequestParam(required = false) String q,
+            @RequestParam(required = false) Long workerId,
             @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to,
             @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "50") int size) {
-        return service.reports(q, from, to, page, size);
+        return service.reports(q, workerId, from, to, page, size);
     }
     @GetMapping("/reports/export")
     public void exportReports(@RequestParam(required = false) String q,
+            @RequestParam(required = false) Long workerId,
             @RequestParam(required = false) Instant from, @RequestParam(required = false) Instant to,
             jakarta.servlet.http.HttpServletResponse response) throws java.io.IOException {
         response.setContentType("text/csv; charset=UTF-8");
         response.setHeader("Content-Disposition", "attachment; filename=\"safety-reports.csv\"");
         response.setHeader("Cache-Control", "no-store");
-        var writer = response.getWriter();
-        writer.write('\uFEFF');
-        writer.write("event_id,processed_at,worker_id,worker_name,event_type,sender,processed_by,admin_memo\r\n");
-        for (int page = 0; ; page++) {
-            var results = service.reports(q, from, to, page, 100);
-            for (EventInfo e : results.items()) {
-                writer.write(csv(e.eventId()) + "," + csv(e.processedAt()) + "," + csv(e.workerId()) + ","
-                        + csv(e.workerName()) + "," + csv(e.eventType()) + "," + csv(e.alertSender()) + ","
-                        + csv(e.processedBy()) + "," + csv(e.adminMemo()) + "\r\n");
-            }
-            if (results.page() + 1 >= results.totalPages()) break;
-        }
-        writer.flush();
-    }
-    private static String csv(Object value) {
-        String text = value == null ? "" : value.toString();
-        if (text.matches("^[\\s\\u0000-\\u001f]*[=+\\-@].*")) text = "'" + text;
-        return "\"" + text.replace("\"", "\"\"") + "\"";
+        service.exportReports(q, workerId, from, to, response.getWriter());
     }
     @PatchMapping("/events/{eventId}/process")
     public EventInfo process(@PathVariable long eventId, @Valid @RequestBody ProcessEventRequest request,

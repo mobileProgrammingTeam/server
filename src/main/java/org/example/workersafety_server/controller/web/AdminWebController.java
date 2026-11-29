@@ -24,6 +24,7 @@ public class AdminWebController {
     }
 
     @GetMapping("/admin/login") public String login() { return "admin/login"; }
+    @GetMapping("/admin/password-required") public String passwordRequired() { return "admin/password-required"; }
     @GetMapping("/admin/register") public String register() { return "redirect:/admin/workers#worker-create"; }
     @GetMapping("/admin/dashboard") public String dashboard(@RequestParam(required = false) String fragment,
                                                                HttpServletResponse response, Model model) {
@@ -85,16 +86,27 @@ public class AdminWebController {
                                                         HttpServletResponse response, Model model) {
         model.addAttribute("eventsPage", service.events(false, null, null, 0, 20));
         model.addAttribute("workerStatus", service.workerStatusSummary());
+        model.addAttribute("operationsSettings", service.operationsSettings());
         return fragmentView(fragment, "list", "admin/alerts :: alertList", "admin/alerts", response);
     }
     @GetMapping("/admin/zones") public String zones(Model model) { model.addAttribute("zones", service.zones()); return "admin/zones"; }
-    @GetMapping("/admin/zones/{zoneId}") public String zone(@PathVariable long zoneId, Model model) {
+    @GetMapping("/admin/zones/{zoneId}") public String zone(@PathVariable long zoneId,
+                                                              @RequestParam(defaultValue = "0") int page,
+                                                              Model model) {
         var zone=service.zone(zoneId); if(zone==null)throw ApiException.notFound("ZONE_NOT_FOUND","구역을 찾을 수 없습니다.");
-        model.addAttribute("zone",zone);model.addAttribute("workersPage",service.adminWorkers(0,100));return "admin/zone-detail";
+        var workersPage=service.adminWorkers(page,20);
+        page=validPage(page,workersPage.totalPages());
+        if(page!=workersPage.page()) workersPage=service.adminWorkers(page,20);
+        model.addAttribute("zone",zone);model.addAttribute("workersPage",workersPage);model.addAttribute("page",page);return "admin/zone-detail";
     }
     @GetMapping("/admin/connectivity") public String connectivity(@RequestParam(required = false) String fragment,
+                                                                    @RequestParam(defaultValue = "0") int page,
                                                                     HttpServletResponse response, Model model) {
-        model.addAttribute("workersPage", service.adminWorkers(0, 100));
+        var workersPage=service.adminWorkers(page,20);
+        page=validPage(page,workersPage.totalPages());
+        if(page!=workersPage.page()) workersPage=service.adminWorkers(page,20);
+        model.addAttribute("workersPage", workersPage);
+        model.addAttribute("page", page);
         model.addAttribute("workerStatus", service.workerStatusSummary());
         return fragmentView(fragment, "live", "admin/connectivity :: connectivityLive", "admin/connectivity", response);
     }
@@ -109,19 +121,25 @@ public class AdminWebController {
     }
     @GetMapping("/admin/reports") public String reports(@RequestParam(defaultValue = "0") int page,
                                                           @RequestParam(required = false) String q,
+                                                          @RequestParam(required = false) Long workerId,
                                                           @RequestParam(required = false) Instant from,
                                                           @RequestParam(required = false) Instant to,
                                                           @RequestParam(required = false) String fragment,
                                                           HttpServletResponse response, Model model) {
-        var eventsPage = service.reports(q, from, to, page, 20);
+        var eventsPage = service.reports(q, workerId, from, to, page, 20);
         page = validPage(page, eventsPage.totalPages());
-        if (page != eventsPage.page()) eventsPage = service.reports(q, from, to, page, 20);
+        if (page != eventsPage.page()) eventsPage = service.reports(q, workerId, from, to, page, 20);
         model.addAttribute("eventsPage", eventsPage);
         model.addAttribute("dashboard", service.dashboard());
         model.addAttribute("page", page);
         model.addAttribute("q", q == null ? "" : q);
+        model.addAttribute("workerId", workerId == null ? "" : workerId);
         model.addAttribute("from", from == null ? "" : from.toString());
         model.addAttribute("to", to == null ? "" : to.toString());
+        var koreanTime = java.time.ZoneId.of("Asia/Seoul");
+        var localFormat = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm");
+        model.addAttribute("fromLocal", from == null ? "" : localFormat.format(from.atZone(koreanTime)));
+        model.addAttribute("toLocal", to == null ? "" : localFormat.format(to.atZone(koreanTime)));
         return fragmentView(fragment, "live", "admin/reports :: reportLive", "admin/reports", response);
     }
     @GetMapping("/admin/settings") public String settings(Model model) {

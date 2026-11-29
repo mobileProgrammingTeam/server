@@ -29,10 +29,18 @@ public class AdminAuthorityRefreshFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
+        String path = request.getRequestURI().substring(request.getContextPath().length());
         var authentication = SecurityContextHolder.getContext().getAuthentication();
         if (authentication != null && authentication.isAuthenticated() && !(authentication instanceof AnonymousAuthenticationToken)) {
             try {
                 var account = service.adminForLogin(authentication.getName());
+                boolean passwordRoute = path.equals("/admin/password-required") || path.equals("/admin/logout")
+                        || path.equals("/api/admin/me/password") || path.startsWith("/css/") || path.startsWith("/js/");
+                if (account.isMustChangePassword() && !passwordRoute) {
+                    if (path.startsWith("/api/")) response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    else response.sendRedirect(request.getContextPath() + "/admin/password-required");
+                    return;
+                }
                 var updated = UsernamePasswordAuthenticationToken.authenticated(authentication.getPrincipal(),
                         authentication.getCredentials(), List.of(new SimpleGrantedAuthority("ROLE_" + account.getRole().name())));
                 updated.setDetails(authentication.getDetails());

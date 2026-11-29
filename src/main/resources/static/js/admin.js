@@ -174,7 +174,6 @@
                     target?.replaceWith(response.root);
                     formatTimes(response.root);
                     if (pageType === 'reports') {
-                        applyReportFilter();
                         syncReportExportButton();
                     }
                 }
@@ -317,18 +316,6 @@
         eventSource = null;
     }
 
-    function applyReportFilter() {
-        const form = document.getElementById('report-filter');
-        const table = document.getElementById('report-table');
-        if (!form || !table) return;
-        const q = form.elements.q.value.toLowerCase();
-        const action = form.elements.action.value;
-        [...table.querySelectorAll('tbody tr')].forEach(row => {
-            if (row.querySelector('.empty')) return;
-            row.hidden = (q && !row.textContent.toLowerCase().includes(q)) || (action && !row.cells[3].textContent.includes(action));
-        });
-    }
-
     function syncReportExportButton() {
         const button = document.getElementById('export-report');
         const table = document.getElementById('report-table');
@@ -405,11 +392,16 @@
         }
 
         if (event.target.closest('#close-detail')) document.getElementById('detail')?.close();
-        if (event.target.closest('#report-search')) applyReportFilter();
         if (event.target.closest('#export-report')) exportReport();
     });
 
     document.addEventListener('submit', async event => {
+        const reportForm = event.target.closest('#report-filter');
+        if (reportForm) {
+            event.preventDefault();
+            window.location.assign(`/admin/reports?${reportParams(reportForm)}`);
+            return;
+        }
         const workerForm = event.target.closest('#worker-form');
         if (workerForm) {
             event.preventDefault();
@@ -468,17 +460,33 @@
     function exportReport() {
         const form = document.getElementById('report-filter');
         if (!form) return;
-        const params = new URLSearchParams(new FormData(form));
+        const params = reportParams(form);
         window.location.assign(`/api/admin/reports/export?${params.toString()}`);
     }
 
-    async function loadWeatherNotices() {
+    function reportParams(form) {
+        const values = new FormData(form);
+        const fromLocal = String(values.get('fromLocal') || '');
+        const toLocal = String(values.get('toLocal') || '');
+        values.delete('fromLocal');
+        values.delete('toLocal');
+        const params = new URLSearchParams(values);
+        if (fromLocal) params.set('from', new Date(`${fromLocal}:00+09:00`).toISOString());
+        if (toLocal) params.set('to', new Date(`${toLocal}:00+09:00`).toISOString());
+        return params;
+    }
+
+    async function loadWeatherNotices(beforeNoticeId = null, append = false) {
         const list = document.getElementById('weather-notices');
         if (!list) return;
         try {
-            const notices = await request('/api/admin/weather/notices');
-            list.replaceChildren();
-            if (!notices.length) { list.textContent = '주의 메시지가 없습니다.'; return; }
+            const params = new URLSearchParams({ size: '50' });
+            if (beforeNoticeId) params.set('beforeNoticeId', beforeNoticeId);
+            const notices = await request('/api/admin/weather/notices?' + params.toString());
+            if (!append) list.replaceChildren();
+            list.querySelector('.load-older-notices')?.remove();
+            if (!notices.length && !append) { list.textContent = '주의 메시지가 없습니다.'; return; }
+            if (!notices.length) return;
             for (const item of notices) {
                 const article = document.createElement('article');
                 const title = document.createElement('strong'); title.textContent = `${item.senderLoginId} · ${time(item.createdAt)}`;
@@ -497,6 +505,12 @@
                 }
                 list.append(article);
             }
+            if (notices.length === 50) {
+                const older = document.createElement('button');
+                older.type = 'button'; older.className = 'load-older-notices'; older.textContent = '이전 메시지 더 보기';
+                older.addEventListener('click', () => loadWeatherNotices(notices.at(-1).noticeId, true));
+                list.append(older);
+            }
         } catch (error) { list.textContent = error.message; }
     }
 
@@ -510,10 +524,17 @@
         } catch (_) { }
     }
     updateWeatherUnreadCount();
+    window.setInterval(() => {
+        if (document.visibilityState === 'visible') updateWeatherUnreadCount();
+    }, 60000);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') updateWeatherUnreadCount();
+    });
+    window.addEventListener('pageshow', () => updateWeatherUnreadCount());
 
     const weatherForm = document.getElementById('weather-notice-form');
+    if (document.getElementById('weather-notices')) loadWeatherNotices();
     if (weatherForm) {
-        loadWeatherNotices();
         weatherForm.addEventListener('submit', async event => {
             event.preventDefault();
             const button = weatherForm.querySelector('button[type="submit"]'); button.disabled = true;

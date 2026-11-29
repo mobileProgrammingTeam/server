@@ -16,11 +16,13 @@ CREATE TABLE IF NOT EXISTS accounts (
 ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_role_check;
 ALTER TABLE accounts ADD CONSTRAINT accounts_role_check CHECK (role IN ('ADMIN', 'VIEWER', 'WORKER'));
 ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_check;
+ALTER TABLE accounts DROP CONSTRAINT IF EXISTS accounts_admin_login_check;
 ALTER TABLE accounts ADD CONSTRAINT accounts_admin_login_check CHECK (
     (role IN ('ADMIN', 'VIEWER') AND admin_login_id IS NOT NULL AND length(trim(admin_login_id)) > 0)
     OR (role = 'WORKER' AND admin_login_id IS NULL));
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS failed_login_count INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE accounts ADD COLUMN IF NOT EXISTS login_locked_at BIGINT;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS must_change_password BOOLEAN NOT NULL DEFAULT FALSE;
 CREATE TABLE IF NOT EXISTS worker_profiles (
     worker_id BIGINT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE RESTRICT,
     worker_name TEXT NOT NULL,

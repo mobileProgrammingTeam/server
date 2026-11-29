@@ -25,7 +25,7 @@ public final class ApiModels {
     public record AdminWorkerInfo(Long workerId,String workerName,String sex,Integer age,boolean enabled,
             boolean loginLocked,boolean deleted,MonitoringStatus monitoringStatus,Instant statusReportedAt,
             Instant lastSeenAt,Instant watchLastSeenAt,HeartRateStatus heartRateStatus,Instant measuredAt,
-            String heartRateDataStatus,String connectionStatus,String assignedZone,Long zoneId) { }
+            String heartRateDataStatus,String connectionStatus,String assignedZone,Long zoneId,String responsePriority) { }
     // Mobile profile excludes loginLocked, deleted, monitoringStatus, statusReportedAt,
     // lastSeenAt, watchLastSeenAt, heartRateStatus, measuredAt and heartRateDataStatus,
     // which the current mobile profile parser does not use.

@@ -18,4 +18,5 @@ public class Account {
     @Column(name = "deleted_at") private Instant deletedAt;
     @Column(name = "failed_login_count", nullable = false) private int failedLoginCount;
     @Column(name = "login_locked_at") private Instant loginLockedAt;
+    @Column(name = "must_change_password", nullable = false) private boolean mustChangePassword;
 }

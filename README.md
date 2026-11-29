@@ -1,4 +1,4 @@
-﻿# 근로자 안전 관리 서버
+# 근로자 안전 관리 서버
 
 근로자 안전 이벤트, 근로자 계정, 관리자 기능을 제공하는 REST API 서버입니다.
 
@@ -105,8 +105,9 @@ Authorization: Bearer <accessToken>
 - 관리자 역할은 `ADMIN`(조회·변경)과 `VIEWER`(조회)로 나뉩니다. VIEWER의 쓰기 API는 HTTP 403으로 거부합니다. 메시지 읽음 표시는 VIEWER에게 허용됩니다. 관리자 계정 관리 API와 화면은 ADMIN 전용입니다.
 - `GET/PUT /api/admin/settings`에서 통신 지연·오프라인 기준과 우선 알림 표시값을 관리합니다. 기본값은 지연 15분, 오프라인 60분, 위험도 `HIGH`이며, 지연 기준은 오프라인 기준보다 짧아야 합니다.
 - `GET/POST /api/admin/zones`, `GET/PATCH/DELETE /api/admin/zones/{zoneId}`, `PATCH /api/admin/workers/{workerId}/zone`에서 구역 및 수동 작업자 배정을 관리합니다. 배정된 작업자가 있는 구역은 먼저 배정 해제해야 삭제할 수 있습니다. 이는 실시간 위치 정보가 아닙니다.
-- `GET /api/admin/reports?q=&from=&to=&page=&size=`는 처리 완료 이력을 검색합니다. `from`은 포함, `to`는 미포함이며 둘 다 ISO-8601 Instant(UTC `Z` 포함) 형식을 사용합니다. `GET /api/admin/reports/export?q=&from=&to=`는 같은 조건으로 전체 결과 CSV를 내려받습니다.
-- `POST /api/admin/weather/notices`, `GET /api/admin/weather/notices`, `PATCH /api/admin/weather/notices/{noticeId}/read`는 활성 관리자별 메시지 전달과 읽음 이력을 관리합니다. 접속 중인 관리자는 SSE 알림을 받고, 오프라인 관리자는 재접속 후 이력을 조회할 수 있습니다.
+- `PATCH /api/admin/me/password`는 임시 비밀번호를 현재 비밀번호로 확인하고 새 비밀번호로 바꾸며, 성공하면 세션을 종료합니다. 신규 관리자는 최초 로그인에서 변경해야 합니다.
+- `GET /api/admin/reports?q=&workerId=&from=&to=&page=&size=`는 처리 완료 이력을 검색합니다. `workerId`는 정확히 일치하며, `from`은 포함, `to`는 미포함입니다. API 날짜는 ISO-8601 Instant(UTC `Z` 포함)이고 관리자 화면은 한국 시각을 입력해 API 경계에서 UTC Instant로 변환합니다. `GET /api/admin/reports/export?q=&workerId=&from=&to=`는 같은 조건을 반복 읽기 스냅샷과 정렬 키 순회로 내보내며, 전체 결과를 메모리에 적재하지 않습니다.
+- `POST /api/admin/weather/notices`, `GET /api/admin/weather/notices?beforeNoticeId=&size=`, `GET /api/admin/weather/notices/unread-count`, `PATCH /api/admin/weather/notices/{noticeId}/read`는 활성 관리자별 메시지 전달·페이지 이력·읽음 수를 관리합니다. 접속 중인 관리자는 SSE 알림을 받고, 공통 헤더 읽음 수는 60초 주기와 페이지 복귀 때도 갱신됩니다. 오프라인 관리자는 재접속 후 저장된 이력을 조회할 수 있습니다.
 - 통신 상태는 마지막 서버 수신 시각 기준입니다. 워치 요약 수신은 앱이 전달한 시각이며, 이 계약만으로 워치 연결 여부·실시간 위치·심박 수치·산소포화도 수치를 알 수 없습니다.
 
 ## 테스트

@@ -2,7 +2,6 @@ package org.example.workersafety_server.controller.api;
 
 import org.example.workersafety_server.dto.AdminUiModels.Weather;
 import org.example.workersafety_server.service.WeatherService;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -35,8 +34,10 @@ public class AdminDomainApiController {
 
     public record NoticeRequest(@NotBlank @Size(max=500) String message) { }
     @GetMapping("/weather/notices")
-    public java.util.List<SafetyService.WeatherNoticeSummary> notices(Authentication authentication) {
-        return safetyService.weatherNotices(authentication.getName());
+    public java.util.List<SafetyService.WeatherNoticeSummary> notices(Authentication authentication,
+            @org.springframework.web.bind.annotation.RequestParam(required=false) Long beforeNoticeId,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue="50") int size) {
+        return safetyService.weatherNotices(authentication.getName(),beforeNoticeId,size);
     }
     @GetMapping("/weather/notices/unread-count")
     public java.util.Map<String,Integer> unreadNoticeCount(Authentication authentication) {

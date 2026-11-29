@@ -133,6 +133,42 @@ class WorkersafetyServerApplicationTests {
         mvc.perform(get("/admin/dashboard").session(session)).andExpect(status().is3xxRedirection());
     }
 
+    @Test void newAdminMustChangeTemporaryPasswordBeforeUsingAdminPages() throws Exception {
+        MockHttpSession creator = adminSession();
+        String loginId = "temp-admin-" + UUID.randomUUID();
+        JsonNode created = json.readTree(mvc.perform(post("/api/admin/admins").session(creator).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("loginId", loginId, "role", "VIEWER"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String temporaryPassword = created.get("temporaryPassword").asString();
+
+        var login = mvc.perform(post("/admin/login").with(remoteIp("203.0.113." + (1 + java.util.concurrent.ThreadLocalRandom.current().nextInt(200))))
+                        .with(csrf()).param("adminId", loginId).param("password", temporaryPassword))
+                .andExpect(status().is3xxRedirection()).andExpect(redirectedUrl("/admin/password-required"))
+                .andReturn();
+        MockHttpSession newAdmin = (MockHttpSession) login.getRequest().getSession(false);
+        mvc.perform(get("/admin/password-required").session(newAdmin)).andExpect(status().isOk());
+        mvc.perform(get("/admin/weather").session(newAdmin)).andExpect(status().is3xxRedirection())
+                .andExpect(redirectedUrl("/admin/password-required"));
+
+        String password = "changed-" + UUID.randomUUID();
+        mvc.perform(patch("/api/admin/me/password").session(newAdmin).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("currentPassword", temporaryPassword, "newPassword", password))))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/admin/weather").session(newAdmin)).andExpect(status().is3xxRedirection());
+        var changedLogin = mvc.perform(post("/admin/login").with(remoteIp("203.0.113." + (1 + java.util.concurrent.ThreadLocalRandom.current().nextInt(200))))
+                        .with(csrf()).param("adminId", loginId).param("password", password))
+                .andExpect(status().is3xxRedirection()).andExpect(redirectedUrl("/admin/dashboard")).andReturn();
+        MockHttpSession changedSession = (MockHttpSession) changedLogin.getRequest().getSession(false);
+        mvc.perform(get("/api/admin/stream").session(changedSession)).andExpect(request().asyncStarted());
+        assertThat(adminEventStreamHub.connectionCount()).isEqualTo(1);
+        mvc.perform(patch("/api/admin/admins/{adminId}/enabled", created.get("adminId").asLong())
+                        .session(creator).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"enabled\":false}"))
+                .andExpect(status().isOk());
+        assertThat(adminEventStreamHub.connectionCount()).isZero();
+    }
+
     @Test void adminSseRequiresSessionAndFragmentsRenderFromExistingQueries() throws Exception {
         mvc.perform(get("/api/admin/session")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/admin/stream").header("Authorization", "Bearer invalid-worker-token"))
@@ -328,7 +364,7 @@ class WorkersafetyServerApplicationTests {
         var isolated = new SafetyService(accountRepo, mock(WorkerProfileRepository.class), mock(SafetyEventRepository.class),
                 mock(MobileTokenRepository.class), mock(org.springframework.security.crypto.password.PasswordEncoder.class),
                 Clock.systemUTC(), new org.springframework.transaction.support.TransactionTemplate(txManager), Duration.ofHours(12),
-                mock(org.springframework.context.ApplicationEventPublisher.class));
+                mock(org.springframework.context.ApplicationEventPublisher.class), mock(org.springframework.jdbc.core.JdbcTemplate.class));
         assertThatThrownBy(() -> isolated.bootstrap("", "")).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("ADMIN_LOGIN_ID");
         DataSource unavailable = mock(DataSource.class);
@@ -528,6 +564,10 @@ class WorkersafetyServerApplicationTests {
                 "/admin/reports", "/admin/settings", "/admin/admins"}) {
             mvc.perform(get(path).session(admin)).andExpect(status().isOk());
         }
+        String localizedReports = mvc.perform(get("/admin/reports").session(admin)
+                        .param("from", "2026-01-01T00:00:00Z"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertThat(localizedReports).contains("type=\"datetime-local\"", "2026-01-01T09:00");
         String workerPage = mvc.perform(get("/admin/workers").session(admin)).andReturn().getResponse().getContentAsString();
         assertThat(workerPage).contains("+ 작업자 생성", "id=\"worker-create\"", "name=\"age\"");
         assertThat(workerPage).doesNotContain("김민준", "A 작업구역", "sample@example.invalid");
@@ -541,7 +581,7 @@ class WorkersafetyServerApplicationTests {
         }
         mvc.perform(post("/api/admin/weather/notices").session(admin).with(csrf()).contentType(MediaType.APPLICATION_JSON)
                         .content("{\"message\":\"sample\"}"))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isCreated());
         mvc.perform(post("/api/worker/auth/register").contentType(MediaType.APPLICATION_JSON)
                         .content("{\"workerName\":\"Sample\",\"email\":\"sample@example.invalid\",\"password\":\"password-123\"}"))
                 .andExpect(status().isUnauthorized());
@@ -642,6 +682,77 @@ class WorkersafetyServerApplicationTests {
                 .andExpect(status().isCreated());
         mvc.perform(get("/api/admin/events").session(admin).param("workerId", Long.toString(id)))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(2));
+    }
+
+    @Test void testHeartSenderDoesNotRaiseOperationalResponsePriority() throws Exception {
+        MockHttpSession admin = adminSession();
+        JsonNode created = createWorker(admin);
+        long id = created.get("workerId").asLong();
+        String token = login(id, created.get("temporaryPassword").asString());
+        reportMonitoring(token, "RUNNING", "2026-01-01T00:00:00Z").andExpect(status().isOk());
+        mvc.perform(post("/api/worker/events").header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(new org.example.workersafety_server.dto.ApiModels.NewEvent(
+                                Instant.parse("2026-01-01T00:00:01Z"),
+                                org.example.workersafety_server.entity.EventType.ABNORMAL_VITAL,
+                                "심박수 이상 SOS · 테스트"))))
+                .andExpect(status().isCreated());
+
+        mvc.perform(get("/api/admin/workers/{id}", id).session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.responsePriority").value("MEDIUM"));
+    }
+
+    @Test void reportCsvStreamsAllMatchingRowsAcrossKeysetPages() throws Exception {
+        MockHttpSession admin = adminSession();
+        long workerId = createWorker(admin).get("workerId").asLong();
+        long adminId = accounts.findByAdminLoginIdAndRole(ADMIN, Role.ADMIN).orElseThrow().getId();
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        jdbc.batchUpdate("insert into safety_events(worker_id,occurred_at,received_at,event_type,alert_sender,processed_at,processed_by,admin_memo) "
+                        + "values (?,?,?,'DANGER_ZONE_APPROACH','batch-test',?,?,?)",
+                java.util.stream.IntStream.range(0, 205).boxed().toList(), 205, (statement, index) -> {
+                    statement.setLong(1, workerId);
+                    statement.setLong(2, base.plusSeconds(index).toEpochMilli());
+                    statement.setLong(3, base.plusSeconds(index).toEpochMilli());
+                    statement.setLong(4, base.plusSeconds(index).toEpochMilli());
+                    statement.setLong(5, adminId);
+                    statement.setString(6, index == 0 ? "=SUM(A1:A2),\"점검\"" : "기록 " + index);
+                });
+
+        byte[] csvBytes = mvc.perform(get("/api/admin/reports/export").session(admin).param("workerId", Long.toString(workerId)))
+                .andExpect(status().isOk()).andExpect(content().contentTypeCompatibleWith("text/csv"))
+                .andReturn().getResponse().getContentAsByteArray();
+        assertThat(csvBytes).startsWith((byte) 0xEF, (byte) 0xBB, (byte) 0xBF);
+        String csv = new String(csvBytes, java.nio.charset.StandardCharsets.UTF_8);
+        assertThat(csv.lines().count()).isEqualTo(206);
+        assertThat(csv).contains("'=SUM(A1:A2)", "\"\"점검\"\"");
+        assertThat(csv.lines().skip(1).map(line -> line.substring(1, line.indexOf('\"', 1))).distinct().count())
+                .isEqualTo(205);
+    }
+
+    @Test void zoneNamesAndWorkerAssignmentsPreserveConflictAndDeactivationRules() throws Exception {
+        MockHttpSession admin = adminSession();
+        String name = "zone-" + UUID.randomUUID();
+        JsonNode zone = json.readTree(mvc.perform(post("/api/admin/zones").session(admin).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("name", name))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        long zoneId = zone.get("zoneId").asLong();
+        mvc.perform(post("/api/admin/zones").session(admin).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("name", name))))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ZONE_NAME_EXISTS"));
+
+        JsonNode worker = createWorker(admin);
+        long workerId = worker.get("workerId").asLong();
+        mvc.perform(patch("/api/admin/workers/{workerId}/zone", workerId).session(admin).with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of("zoneId", zoneId))))
+                .andExpect(status().isNoContent());
+        mvc.perform(delete("/api/admin/zones/{zoneId}", zoneId).session(admin).with(csrf()))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("ZONE_HAS_WORKERS"));
+        mvc.perform(delete("/api/admin/workers/{workerId}", workerId).session(admin).with(csrf()))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/admin/zones/{zoneId}", zoneId).session(admin))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.workerCount").value(0));
+        mvc.perform(delete("/api/admin/zones/{zoneId}", zoneId).session(admin).with(csrf()))
+                .andExpect(status().isNoContent());
     }
 
     @Test void concurrentHeartRiskRetriesReturnOneEvent() throws Exception {

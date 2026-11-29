@@ -82,6 +82,7 @@ public class SecurityConfig {
                         .requestMatchers("/admin/admins", "/api/admin/admins/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/admin/**").hasAnyRole("ADMIN", "VIEWER")
                         .requestMatchers(HttpMethod.PATCH, "/api/admin/weather/notices/*/read").hasAnyRole("ADMIN", "VIEWER")
+                        .requestMatchers(HttpMethod.PATCH, "/api/admin/me/password").hasAnyRole("ADMIN", "VIEWER")
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
                         .requestMatchers("/admin/**").hasAnyRole("ADMIN", "VIEWER")
                         .anyRequest().denyAll())
@@ -89,7 +90,9 @@ public class SecurityConfig {
                         .usernameParameter("adminId").passwordParameter("password")
                         .successHandler((request, response, authentication) -> {
                             authenticationLog.success(request, authentication);
-                            response.sendRedirect(request.getContextPath() + "/admin/dashboard");
+                            var account = service.adminForLogin(authentication.getName());
+                            response.sendRedirect(request.getContextPath() + (account.isMustChangePassword()
+                                    ? "/admin/password-required" : "/admin/dashboard"));
                         })
                         .failureHandler((request, response, exception) -> {
                             authenticationLog.failure(request);

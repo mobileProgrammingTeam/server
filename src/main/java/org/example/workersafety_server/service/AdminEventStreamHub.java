@@ -115,6 +115,15 @@ public class AdminEventStreamHub {
         }
     }
 
+    public void closePrincipal(String principal) {
+        for (Connection connection : connections.values()) {
+            if (connection.principal.equals(principal)) {
+                remove(connection);
+                connection.emitter.complete();
+            }
+        }
+    }
+
     public int connectionCount() { return connectionCount.get(); }
 
     private void heartbeat() {

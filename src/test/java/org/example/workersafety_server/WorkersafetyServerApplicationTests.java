@@ -616,6 +616,11 @@ class WorkersafetyServerApplicationTests {
         mvc.perform(post("/api/worker/events").header("Authorization", "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.eventId").value(eventId));
+        mvc.perform(post("/api/worker/events").header("Authorization", "Bearer " + token)
+                .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(Map.of(
+                        "time", "2026-01-01T00:00:01Z", "eventType", "ABNORMAL_VITAL",
+                        "alertSender", "심박수 이상 SOS"))))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.eventId").value(eventId));
         reportMonitoring(token, "STOPPED", "2026-01-01T00:00:02Z").andExpect(status().isOk());
         mvc.perform(get("/api/admin/events").session(admin).param("workerId", Long.toString(id))
                 .param("processed", "false")).andExpect(status().isOk())

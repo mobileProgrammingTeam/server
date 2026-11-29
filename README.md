@@ -88,19 +88,26 @@ Authorization: Bearer <accessToken>
   "workerName": "홍길동",
   "sex": "M",
   "age": 25,
-  "enabled": true,
-  "loginLocked": false,
-  "deleted": false
+  "enabled": true
 }
 ```
 
-`workerId`는 숫자, `workerName`은 문자열, `sex`는 문자열(`M`, `F`, `U`) 또는 `null`, `age`는 숫자 또는 `null`입니다. `enabled`, `loginLocked`, `deleted`는 불리언 값입니다. 응답은 기존 `WorkerInfo` DTO를 사용하며, 프로필 필드와 함께 계정 상태 필드를 포함합니다.
+`workerId`는 숫자, `workerName`은 문자열, `sex`는 문자열(`M`, `F`, `U`) 또는 `null`, `age`는 숫자 또는 `null`, `enabled`는 불리언 값입니다. 근로자용 응답에는 관리자 화면 내부의 잠금·삭제 상태가 포함되지 않습니다.
 
 그 밖의 API 오류는 기존 `{ "code": "...", "message": "..." }` 응답 형식을 사용합니다. `PATCH /api/worker/me`는 로그인한 근로자의 프로필을 수정하며, GET 엔드포인트는 저장된 값을 반환합니다.
 
 - [근로자 API](src/main/java/org/example/workersafety_server/controller/api/WorkerController.java)
 - [관리자 API](src/main/java/org/example/workersafety_server/controller/api/AdminApiController.java)
 - [데이터베이스 스키마](src/main/resources/schema-postgresql.sql)
+
+### 관리자 운영 기능
+
+- 관리자 역할은 `ADMIN`(조회·변경)과 `VIEWER`(조회)로 나뉩니다. VIEWER의 쓰기 API는 HTTP 403으로 거부합니다. 메시지 읽음 표시는 VIEWER에게 허용됩니다. 관리자 계정 관리 API와 화면은 ADMIN 전용입니다.
+- `GET/PUT /api/admin/settings`에서 통신 지연·오프라인 기준과 우선 알림 표시값을 관리합니다. 기본값은 지연 15분, 오프라인 60분, 위험도 `HIGH`이며, 지연 기준은 오프라인 기준보다 짧아야 합니다.
+- `GET/POST /api/admin/zones`, `GET/PATCH/DELETE /api/admin/zones/{zoneId}`, `PATCH /api/admin/workers/{workerId}/zone`에서 구역 및 수동 작업자 배정을 관리합니다. 배정된 작업자가 있는 구역은 먼저 배정 해제해야 삭제할 수 있습니다. 이는 실시간 위치 정보가 아닙니다.
+- `GET /api/admin/reports?q=&from=&to=&page=&size=`는 처리 완료 이력을 검색합니다. `from`은 포함, `to`는 미포함이며 둘 다 ISO-8601 Instant(UTC `Z` 포함) 형식을 사용합니다. `GET /api/admin/reports/export?q=&from=&to=`는 같은 조건으로 전체 결과 CSV를 내려받습니다.
+- `POST /api/admin/weather/notices`, `GET /api/admin/weather/notices`, `PATCH /api/admin/weather/notices/{noticeId}/read`는 활성 관리자별 메시지 전달과 읽음 이력을 관리합니다. 접속 중인 관리자는 SSE 알림을 받고, 오프라인 관리자는 재접속 후 이력을 조회할 수 있습니다.
+- 통신 상태는 마지막 서버 수신 시각 기준입니다. 워치 요약 수신은 앱이 전달한 시각이며, 이 계약만으로 워치 연결 여부·실시간 위치·심박 수치·산소포화도 수치를 알 수 없습니다.
 
 ## 테스트
 

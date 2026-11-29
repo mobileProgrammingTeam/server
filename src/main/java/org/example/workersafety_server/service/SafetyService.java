@@ -11,6 +11,7 @@ import org.springframework.data.domain.*;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.example.workersafety_server.service.event.AdminDataChangedEvent;
@@ -39,12 +40,15 @@ public class SafetyService {
     private final TransactionTemplate transactions;
     private final ApplicationEventPublisher eventPublisher;
     private final SecureRandom random = new SecureRandom();
+    private final JdbcTemplate jdbc;
 
     public SafetyService(AccountRepository accounts, WorkerProfileRepository workers, SafetyEventRepository events,
                          MobileTokenRepository tokens, PasswordEncoder encoder, Clock clock, TransactionTemplate transactions,
-                         @Value("${app.token-ttl:PT12H}") Duration tokenTtl, ApplicationEventPublisher eventPublisher) {
+                         @Value("${app.token-ttl:PT12H}") Duration tokenTtl, ApplicationEventPublisher eventPublisher,
+                         JdbcTemplate jdbc) {
         this.accounts = accounts; this.workers = workers; this.events = events; this.tokens = tokens;
         this.encoder = encoder; this.clock = clock; this.transactions = transactions; this.tokenTtl = tokenTtl; this.eventPublisher = eventPublisher;
+        this.jdbc = jdbc;
     }
 
     @PostConstruct
@@ -120,6 +124,60 @@ public class SafetyService {
 
     @Transactional
     public void logout(String rawToken) { tokens.revoke(hash(rawToken), now()); }
+
+    @Transactional(readOnly = true)
+    public java.util.List<AdminSummary> admins() {
+        return accounts.findAllByRoleInOrderById(Set.of(Role.ADMIN, Role.VIEWER)).stream()
+                .map(a -> new AdminSummary(a.getId(), a.getAdminLoginId(), a.getRole().name(),
+                        a.isEnabled() && a.getDeletedAt() == null, a.getCreatedAt()))
+                .toList();
+    }
+
+    @Transactional
+    public AdminCreated createAdmin(AdminCreate request) {
+        if (accounts.findByAdminLoginIdAndRole(request.loginId().trim(), Role.ADMIN).isPresent()
+                || accounts.findByAdminLoginIdAndRole(request.loginId().trim(), Role.VIEWER).isPresent())
+            throw ApiException.conflict("ADMIN_LOGIN_ID_EXISTS", "이미 사용 중인 관리자 ID입니다.");
+        String password = randomString(18);
+        Account account = new Account();
+        account.setAdminLoginId(request.loginId().trim());
+        account.setPasswordHash(encoder.encode(password));
+        account.setRole(Role.valueOf(request.role())); account.setEnabled(true);
+        account.setCreatedAt(now()); account.setUpdatedAt(now());
+        accounts.saveAndFlush(account);
+        return new AdminCreated(account.getId(), account.getAdminLoginId(), password);
+    }
+
+    public record AdminCreate(String loginId, String role) { }
+
+    @Transactional
+    public AdminSummary updateAdminRole(long id, String role) {
+        var locked = accounts.lockAllByRoles(Set.of(Role.ADMIN, Role.VIEWER));
+        Account account = locked.stream().filter(a -> a.getId() == id).findFirst()
+                .orElseThrow(() -> ApiException.notFound("ADMIN_NOT_FOUND", "관리자 계정을 찾을 수 없습니다."));
+        Role next = Role.valueOf(role);
+        if (account.getRole() == Role.ADMIN && next != Role.ADMIN && accounts.countByRoleAndEnabledTrue(Role.ADMIN) <= 1)
+            throw ApiException.conflict("LAST_ACTIVE_ADMIN", "마지막 활성 관리자의 권한을 낮출 수 없습니다.");
+        account.setRole(next); account.setUpdatedAt(now());
+        return adminSummary(account);
+    }
+
+    @Transactional
+    public AdminSummary updateAdminEnabled(long id, boolean enabled) {
+        var locked = accounts.lockAllByRoles(Set.of(Role.ADMIN, Role.VIEWER));
+        Account account = locked.stream().filter(a -> a.getId() == id).findFirst()
+                .orElseThrow(() -> ApiException.notFound("ADMIN_NOT_FOUND", "관리자 계정을 찾을 수 없습니다."));
+        if (!enabled && account.getRole() == Role.ADMIN && account.isEnabled()
+                && account.getDeletedAt() == null && accounts.countByRoleAndEnabledTrue(Role.ADMIN) <= 1)
+            throw ApiException.conflict("LAST_ACTIVE_ADMIN", "마지막 활성 관리자를 비활성화할 수 없습니다.");
+        account.setEnabled(enabled); account.setDeletedAt(enabled ? null : now()); account.setUpdatedAt(now());
+        return adminSummary(account);
+    }
+
+    private AdminSummary adminSummary(Account a) {
+        return new AdminSummary(a.getId(), a.getAdminLoginId(), a.getRole().name(),
+                a.isEnabled() && a.getDeletedAt() == null, a.getCreatedAt());
+    }
 
     @Transactional(readOnly = true)
     public WorkerInfo worker(long id) { return workerInfo(activeProfile(id)); }
@@ -290,8 +348,9 @@ public class SafetyService {
     @Transactional
     public EventInfo createEvent(long id, NewEvent request) {
         // Preserve the app's existing event contract. Heart-rate risk arrives ONLY here.
+        String sender = request.alertSender().trim();
         boolean heartRate = request.eventType() == EventType.ABNORMAL_VITAL
-                && "ANDROID_HEART_RATE".equals(request.alertSender().trim());
+                && Set.of("ANDROID_HEART_RATE", "심박수 이상 SOS").contains(sender);
         accounts.findByIdForUpdate(id).orElseThrow(ApiException::unauthorized);
         WorkerProfile profile = activeProfile(id);
         Instant receivedAt = now();
@@ -299,16 +358,16 @@ public class SafetyService {
                 : Instant.ofEpochMilli(request.time().toEpochMilli());
         profile.setLastSeenAt(receivedAt);
         if (heartRate) {
-            var duplicate = events.findFirstByWorker_IdAndEventTypeAndAlertSenderAndOccurredAtOrderByIdAsc(
-                    id, EventType.ABNORMAL_VITAL, "ANDROID_HEART_RATE", occurredAt);
-            if (duplicate.isPresent()) {
+            var duplicates = events.findHeartRateRetries(id, EventType.ABNORMAL_VITAL, occurredAt,
+                    Set.of("ANDROID_HEART_RATE", "심박수 이상 SOS"));
+            if (!duplicates.isEmpty()) {
                 eventPublisher.publishEvent(AdminDataChangedEvent.worker("worker-status-changed", id));
-                return eventInfo(duplicate.get());
+                return eventInfo(duplicates.get(0));
             }
         }
         SafetyEvent event = new SafetyEvent();
         event.setWorker(profile); event.setOccurredAt(occurredAt); event.setReceivedAt(receivedAt);
-        event.setEventType(request.eventType()); event.setAlertSender(request.alertSender().trim());
+        event.setEventType(request.eventType()); event.setAlertSender(sender);
         SafetyEvent saved = events.saveAndFlush(event);
         eventPublisher.publishEvent(AdminDataChangedEvent.event("event-created", saved.getId(), id));
         eventPublisher.publishEvent(AdminDataChangedEvent.worker("worker-status-changed", id));
@@ -329,6 +388,27 @@ public class SafetyService {
             return result;
         };
         return response(events.findAll(spec, pageable(page, size, Sort.by(Sort.Order.desc("occurredAt"), Sort.Order.desc("id")))).map(this::eventInfo));
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<EventInfo> reports(String q, Instant from, Instant to, int page, int size) {
+        if (from != null && to != null && from.isAfter(to)) throw ApiException.badRequest("조회 시작 시각은 종료 시각보다 앞서야 합니다.");
+        String term = q == null ? "" : q.trim().toLowerCase(java.util.Locale.ROOT);
+        Specification<SafetyEvent> spec = (root, query, cb) -> {
+            var result = cb.isNotNull(root.get("processedAt"));
+            if (from != null) result = cb.and(result, cb.greaterThanOrEqualTo(root.get("processedAt"), from));
+            if (to != null) result = cb.and(result, cb.lessThan(root.get("processedAt"), to));
+            if (!term.isEmpty()) {
+                var worker = root.join("worker");
+                var byWorker = cb.like(cb.lower(worker.get("workerName")), "%" + term + "%");
+                var bySender = cb.like(cb.lower(root.get("alertSender")), "%" + term + "%");
+                var byMemo = cb.like(cb.lower(root.get("adminMemo")), "%" + term + "%");
+                var byWorkerId = cb.like(worker.get("id").as(String.class), "%" + term + "%");
+                result = cb.and(result, cb.or(byWorker, bySender, byMemo, byWorkerId));
+            }
+            return result;
+        };
+        return response(events.findAll(spec, pageable(page, size, Sort.by(Sort.Order.desc("processedAt"), Sort.Order.desc("id")))).map(this::eventInfo));
     }
 
     @Transactional
@@ -358,6 +438,14 @@ public class SafetyService {
         return account;
     }
 
+    @Transactional(readOnly = true)
+    public Account adminForLogin(String loginId) {
+        Account account = accounts.findByAdminLoginId(loginId).filter(a -> a.getRole() == Role.ADMIN || a.getRole() == Role.VIEWER)
+                .orElseThrow(ApiException::unauthorized);
+        if (!account.isEnabled() || account.getDeletedAt() != null) throw ApiException.unauthorized();
+        return account;
+    }
+
     private WorkerProfile profile(long id) {
         if (id <= 0) throw ApiException.badRequest("작업자 ID를 확인하세요.");
         return workers.findById(id).filter(p -> p.getAccount().getRole() == Role.WORKER)
@@ -380,6 +468,187 @@ public class SafetyService {
     }
     private static <T> PageResponse<T> response(Page<T> p) { return new PageResponse<>(p.getContent(), p.getNumber(), p.getSize(), p.getTotalElements(), p.getTotalPages()); }
     private Instant now() { return Instant.ofEpochMilli(clock.instant().toEpochMilli()); }
+
+    public record AdminSummary(long adminId, String loginId, String role, boolean active, Instant createdAt) { }
+    public record AdminCreated(long adminId, String loginId, String temporaryPassword) { }
+
+    @Transactional(readOnly = true)
+    public OperationsSettings operationsSettings() {
+        Integer stale = jdbc.query("select setting_value from app_settings where setting_key='staleMinutes'",
+                rs -> rs.next() ? Integer.valueOf(rs.getString(1)) : 15);
+        Integer offline = jdbc.query("select setting_value from app_settings where setting_key='offlineMinutes'",
+                rs -> rs.next() ? Integer.valueOf(rs.getString(1)) : 60);
+        String severity = jdbc.query("select setting_value from app_settings where setting_key='alertSeverity'",
+                rs -> rs.next() ? rs.getString(1) : "HIGH");
+        return new OperationsSettings(stale, offline, severity);
+    }
+
+    @Transactional
+    public OperationsSettings updateOperationsSettings(OperationsSettings settings) {
+        if (settings.staleMinutes() >= settings.offlineMinutes())
+            throw ApiException.badRequest("지연 기준은 오프라인 기준보다 짧아야 합니다.");
+        for (var entry : Map.of("staleMinutes", Integer.toString(settings.staleMinutes()),
+                "offlineMinutes", Integer.toString(settings.offlineMinutes()), "alertSeverity", settings.alertSeverity()).entrySet())
+            jdbc.update("insert into app_settings(setting_key, setting_value, updated_at) values (?, ?, ?) "
+                    + "on conflict(setting_key) do update set setting_value=excluded.setting_value, updated_at=excluded.updated_at",
+                    entry.getKey(), entry.getValue(), now().toEpochMilli());
+        return settings;
+    }
+
+    public record OperationsSettings(int staleMinutes, int offlineMinutes, String alertSeverity) { }
+
+    @Transactional(readOnly = true)
+    public java.util.List<ZoneSummary> zones() {
+        return jdbc.query("select z.zone_id,z.name,count(w.worker_id) from work_zones z "
+                + "left join worker_profiles w on w.zone_id=z.zone_id group by z.zone_id,z.name order by z.name",
+                (rs, row) -> new ZoneSummary(rs.getLong(1), rs.getString(2), rs.getInt(3)));
+    }
+    @Transactional
+    public ZoneSummary createZone(String name) {
+        String normalized=name.trim(); if(normalized.isEmpty()||normalized.length()>100)throw ApiException.badRequest("구역 이름을 확인하세요.");
+        if (jdbc.queryForObject("select count(*) from work_zones where name=?", Integer.class, normalized) > 0)
+            throw ApiException.conflict("ZONE_NAME_EXISTS", "이미 사용 중인 구역 이름입니다.");
+        long id=jdbc.queryForObject("insert into work_zones(name) values (?) returning zone_id",Long.class,normalized);
+        return new ZoneSummary(id,normalized,0);
+    }
+    @Transactional(readOnly = true)
+    public ZoneSummary zone(long id) {
+        return jdbc.query("select z.zone_id,z.name,count(w.worker_id) from work_zones z left join worker_profiles w on w.zone_id=z.zone_id where z.zone_id=? group by z.zone_id,z.name",
+                rs->rs.next()?new ZoneSummary(rs.getLong(1),rs.getString(2),rs.getInt(3)):null,id);
+    }
+    @Transactional
+    public ZoneSummary updateZone(long id,String name) {
+        String normalized=name.trim();if(normalized.isEmpty()||normalized.length()>100)throw ApiException.badRequest("구역 이름을 확인하세요.");
+        if (jdbc.queryForObject("select count(*) from work_zones where name=? and zone_id<>?", Integer.class, normalized, id) > 0)
+            throw ApiException.conflict("ZONE_NAME_EXISTS", "이미 사용 중인 구역 이름입니다.");
+        int changed=jdbc.update("update work_zones set name=? where zone_id=?",normalized,id);
+        if(changed==0)throw ApiException.notFound("ZONE_NOT_FOUND","구역을 찾을 수 없습니다.");return zone(id);
+    }
+    @Transactional
+    public void deleteZone(long id) {
+        if(jdbc.queryForObject("select count(*) from worker_profiles where zone_id=?",Integer.class,id)>0)
+            throw ApiException.conflict("ZONE_HAS_WORKERS","배정된 작업자를 먼저 해제하세요.");
+        if(jdbc.update("delete from work_zones where zone_id=?",id)==0)throw ApiException.notFound("ZONE_NOT_FOUND","구역을 찾을 수 없습니다.");
+    }
+    @Transactional
+    public void assignWorkerZone(long workerId,Long zoneId) {
+        if(zoneId!=null&&jdbc.queryForObject("select count(*) from work_zones where zone_id=?",Integer.class,zoneId)==0)
+            throw ApiException.notFound("ZONE_NOT_FOUND","구역을 찾을 수 없습니다.");
+        if(jdbc.update("update worker_profiles set zone_id=? where worker_id=? and exists(select 1 from accounts where account_id=? and role='WORKER' and enabled and deleted_at is null)",zoneId,workerId,workerId)==0)
+            throw ApiException.notFound("WORKER_NOT_FOUND","활성 작업자를 찾을 수 없습니다.");
+        eventPublisher.publishEvent(AdminDataChangedEvent.worker("worker-updated",workerId));
+    }
+    public record ZoneSummary(long zoneId,String name,int workerCount) { }
+
+    @Transactional(readOnly = true)
+    public WorkerStatusSummary workerStatusSummary() {
+        var settings = operationsSettings();
+        Instant instant = now();
+        int online = 0, stale = 0, offline = 0, notReceived = 0, heartDanger = 0, heartUnknown = 0;
+        for (WorkerProfile p : workers.findAll()) {
+            Instant seen = p.getLastSeenAt();
+            long age = seen == null ? Long.MAX_VALUE : Duration.between(seen, instant).toMinutes();
+            if (seen == null) notReceived++;
+            else if (age >= settings.offlineMinutes()) offline++;
+            else if (age >= settings.staleMinutes()) stale++;
+            else online++;
+            String freshness = HeartRateReportPolicy.freshness(p.getHeartRateMeasuredAt(), instant);
+            if (p.getHeartRateStatus() == HeartRateStatus.DANGER && "FRESH".equals(freshness)) heartDanger++;
+            else if (p.getHeartRateStatus() == null || !"FRESH".equals(freshness)) heartUnknown++;
+        }
+        return new WorkerStatusSummary(online, stale, offline, notReceived, heartDanger, heartUnknown);
+    }
+    public record WorkerStatusSummary(int online, int stale, int offline, int notReceived, int heartDanger, int heartUnknown) { }
+
+    @Transactional
+    public WeatherNoticeSummary sendWeatherNotice(String loginId, String message) {
+        String normalized = message == null ? "" : message.trim();
+        if (normalized.isEmpty() || normalized.length() > 500) throw ApiException.badRequest("주의 메시지는 1~500자로 입력하세요.");
+        Account sender = adminForLogin(loginId);
+        long noticeId = jdbc.queryForObject("insert into weather_notices(sender_account_id,message,created_at) values (?,?,?) returning notice_id",
+                Long.class, sender.getId(), normalized, now().toEpochMilli());
+        jdbc.update("insert into weather_notice_recipients(notice_id,account_id) select ?,account_id from accounts "
+                        + "where role in ('ADMIN','VIEWER') and enabled and deleted_at is null", noticeId);
+        eventPublisher.publishEvent(AdminDataChangedEvent.event("weather-notices-updated", noticeId, 0));
+        return weatherNotice(loginId, noticeId);
+    }
+
+    @Transactional(readOnly = true)
+    public java.util.List<WeatherNoticeSummary> weatherNotices(String loginId) {
+        Account recipient = adminForLogin(loginId);
+        return jdbc.query("select n.notice_id,n.message,n.sender_account_id,a.admin_login_id,n.created_at,r.read_at "
+                        + "from weather_notice_recipients r join weather_notices n on n.notice_id=r.notice_id "
+                        + "join accounts a on a.account_id=n.sender_account_id where r.account_id=? order by n.created_at desc,n.notice_id desc limit 200",
+                (rs, row) -> new WeatherNoticeSummary(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getString(4),
+                        Instant.ofEpochMilli(rs.getLong(5)),rs.getObject(6)==null?null:Instant.ofEpochMilli(rs.getLong(6))), recipient.getId());
+    }
+
+    @Transactional(readOnly = true)
+    public int unreadWeatherNoticeCount(String loginId) {
+        Account recipient = adminForLogin(loginId);
+        return jdbc.queryForObject("select count(*) from weather_notice_recipients where account_id=? and read_at is null", Integer.class, recipient.getId());
+    }
+
+    @Transactional
+    public WeatherNoticeSummary markWeatherNoticeRead(String loginId, long noticeId) {
+        Account recipient = adminForLogin(loginId);
+        jdbc.update("update weather_notice_recipients set read_at=coalesce(read_at,?) where notice_id=? and account_id=?",
+                now().toEpochMilli(), noticeId, recipient.getId());
+        WeatherNoticeSummary summary = weatherNotice(loginId, noticeId);
+        if (summary == null) throw ApiException.notFound("WEATHER_NOTICE_NOT_FOUND","주의 메시지를 찾을 수 없습니다.");
+        return summary;
+    }
+
+    private WeatherNoticeSummary weatherNotice(String loginId, long noticeId) {
+        Account recipient = adminForLogin(loginId);
+        return jdbc.query("select n.notice_id,n.message,n.sender_account_id,a.admin_login_id,n.created_at,r.read_at "
+                        + "from weather_notice_recipients r join weather_notices n on n.notice_id=r.notice_id "
+                        + "join accounts a on a.account_id=n.sender_account_id where r.account_id=? and n.notice_id=?",
+                rs -> rs.next()?new WeatherNoticeSummary(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getString(4),
+                        Instant.ofEpochMilli(rs.getLong(5)),rs.getObject(6)==null?null:Instant.ofEpochMilli(rs.getLong(6))):null,
+                recipient.getId(),noticeId);
+    }
+    public record WeatherNoticeSummary(long noticeId,String message,long senderId,String senderLoginId,Instant createdAt,Instant readAt) { }
+
+    public PageResponse<AdminWorkerInfo> adminWorkers(int page,int size) {
+        var workersPage=workers.findAll(pageable(page,size,Sort.by("id")));
+        var settings=operationsSettings(); Instant instant=now();
+        return response(workersPage.map(p->{
+            Instant seen=p.getLastSeenAt(); long age=seen==null?Long.MAX_VALUE:Duration.between(seen,instant).toMinutes();
+            String connection=seen==null?"NOT_RECEIVED":age>=settings.offlineMinutes()?"OFFLINE":age>=settings.staleMinutes()?"STALE":"ONLINE";
+            String freshness=HeartRateReportPolicy.freshness(p.getHeartRateMeasuredAt(),instant);
+            String safety="DANGER".equals(p.getHeartRateStatus()==null?null:p.getHeartRateStatus().name())&&"FRESH".equals(freshness)?"DANGER":
+                    p.getHeartRateStatus()==null||!"FRESH".equals(freshness)?"UNKNOWN":"NORMAL";
+            Long zoneId=jdbc.query("select zone_id from worker_profiles where worker_id=?",rs->rs.next()?(Long)rs.getObject(1):null,p.getId());
+            String zone=zoneId==null?null:jdbc.query("select name from work_zones where zone_id=?",rs->rs.next()?rs.getString(1):null,zoneId);
+            return new AdminWorkerInfo(p.getId(),p.getWorkerName(),p.getSex(),p.getAge(),p.getAccount().isEnabled(),
+                    p.getAccount().getLoginLockedAt()!=null,p.getAccount().getDeletedAt()!=null,p.getMonitoringStatus(),
+                    p.getStatusReportedAt(),seen,p.getWatchLastSeenAt(),p.getHeartRateStatus(),p.getHeartRateMeasuredAt(),
+                    freshness,connection,zone,zoneId);
+        }));
+    }
+
+    @Transactional(readOnly = true)
+    public AdminWorkerInfo adminWorker(long workerId) {
+        var page = workers.findById(workerId);
+        if (page.isEmpty() || page.get().getAccount().getRole() != Role.WORKER)
+            throw ApiException.notFound("WORKER_NOT_FOUND", "작업자 정보를 찾을 수 없습니다.");
+        var p = page.get();
+        var settings = operationsSettings();
+        Instant instant = now();
+        Instant seen = p.getLastSeenAt();
+        long age = seen == null ? Long.MAX_VALUE : Duration.between(seen, instant).toMinutes();
+        String connection = seen == null ? "NOT_RECEIVED" : age >= settings.offlineMinutes() ? "OFFLINE" : age >= settings.staleMinutes() ? "STALE" : "ONLINE";
+        String freshness = HeartRateReportPolicy.freshness(p.getHeartRateMeasuredAt(), instant);
+        String safety = "DANGER".equals(p.getHeartRateStatus() == null ? null : p.getHeartRateStatus().name()) && "FRESH".equals(freshness) ? "DANGER" :
+                p.getHeartRateStatus() == null || !"FRESH".equals(freshness) ? "UNKNOWN" : "NORMAL";
+        Long zoneId = jdbc.query("select zone_id from worker_profiles where worker_id=?", rs -> rs.next() ? (Long) rs.getObject(1) : null, workerId);
+        String zone = zoneId == null ? null : jdbc.query("select name from work_zones where zone_id=?", rs -> rs.next() ? rs.getString(1) : null, zoneId);
+        return new AdminWorkerInfo(p.getId(), p.getWorkerName(), p.getSex(), p.getAge(), p.getAccount().isEnabled(),
+                p.getAccount().getLoginLockedAt() != null, p.getAccount().getDeletedAt() != null, p.getMonitoringStatus(),
+                p.getStatusReportedAt(), seen, p.getWatchLastSeenAt(), p.getHeartRateStatus(), p.getHeartRateMeasuredAt(),
+                freshness, connection, zone, zoneId);
+    }
     private String randomString(int bytes) { byte[] value = new byte[bytes]; random.nextBytes(value); return Base64.getUrlEncoder().withoutPadding().encodeToString(value); }
     public static String hash(String raw) {
         try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8))); }

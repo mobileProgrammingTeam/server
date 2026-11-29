@@ -16,6 +16,12 @@ public interface SafetyEventRepository extends JpaRepository<SafetyEvent, Long>,
             long workerId, org.example.workersafety_server.entity.EventType eventType,
             String alertSender, Instant occurredAt);
 
+    @Query("select e from SafetyEvent e where e.worker.id = :workerId and e.eventType = :eventType "
+            + "and e.occurredAt = :occurredAt and e.alertSender in :senders order by e.id asc")
+    java.util.List<SafetyEvent> findHeartRateRetries(@Param("workerId") long workerId,
+            @Param("eventType") org.example.workersafety_server.entity.EventType eventType,
+            @Param("occurredAt") Instant occurredAt, @Param("senders") java.util.Collection<String> senders);
+
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("update SafetyEvent e set e.processedAt = :now, e.processedBy = :admin, e.adminMemo = :memo where e.id = :id and e.processedAt is null")
     int process(@Param("id") long id, @Param("admin") Account admin,

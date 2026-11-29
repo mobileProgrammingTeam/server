@@ -70,6 +70,9 @@
         } else if (pageType === 'reports') {
             query.set('fragment', 'live');
             url.search = query.toString();
+        } else if (pageType === 'connectivity') {
+            query.set('fragment', 'live');
+            url.search = query.toString();
         }
         return url;
     }
@@ -81,6 +84,7 @@
         if (pageType === 'workers') return document.getElementById('worker-list');
         if (pageType === 'worker-detail') return document.getElementById('worker-detail-live');
         if (pageType === 'reports') return document.getElementById('report-live');
+        if (pageType === 'connectivity') return document.getElementById('connectivity-live');
         return null;
     }
 
@@ -124,13 +128,15 @@
             : pageType === 'workers' ? 'worker-list'
             : pageType === 'worker-detail' ? 'worker-detail-live'
             : 'report-live';
-        const root = parsed.getElementById(rootId);
+        const targetId = pageType === 'connectivity' ? 'connectivity-live' : rootId;
+        const root = parsed.getElementById(targetId);
         if (!root) throw new Error('갱신할 화면 영역을 찾지 못했습니다.');
         return { root };
     }
 
     async function refreshCurrentPage() {
         if (!pageType || document.visibilityState === 'prerender') return;
+        if (pageType === 'weather') { await loadWeatherNotices(); return; }
         dirty = true;
         if (refreshing) return;
         refreshing = true;
@@ -244,6 +250,7 @@
             const workerTypes = ['worker-created', 'worker-updated', 'worker-deleted', 'worker-status-changed'];
             const interested = pageType === 'dashboard' || pageType === 'reports'
                 ? eventTypes.includes(type) || workerTypes.includes(type)
+                : pageType === 'connectivity' ? workerTypes.includes(type)
                 : pageType === 'workers' ? workerTypes.includes(type)
                 : eventTypes.includes(type) || ['worker-updated', 'worker-deleted'].includes(type);
             if (!interested) return;
@@ -282,6 +289,10 @@
                 try { data = JSON.parse(event.data); } catch (_) { }
                 refreshForEvent(type, data);
             }));
+        eventSource.addEventListener('weather-notices-updated', () => {
+            updateWeatherUnreadCount();
+            if (pageType === 'weather') loadWeatherNotices();
+        });
         eventSource.onerror = async () => {
             streamErrors++;
             updateStatus('실시간 연결을 복구하고 있습니다.');
@@ -325,6 +336,23 @@
     }
 
     document.addEventListener('click', async event => {
+        const zoneButton = event.target.closest('.save-worker-zone');
+        if (zoneButton) {
+            zoneButton.disabled = true;
+            try {
+                const workerId = encodeURIComponent(zoneButton.dataset.workerId);
+                const select = document.querySelector(`.worker-zone[data-worker-id="${CSS.escape(zoneButton.dataset.workerId)}"]`);
+                const zoneId = select?.value ? Number(select.value) : null;
+                await request(`/api/admin/workers/${workerId}/zone`, {
+                    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ zoneId })
+                });
+                announce('구역 배정을 저장했습니다.');
+                refreshForEvent('worker-updated', { workerId: Number(workerId) });
+            } catch (error) { announce(error.message); }
+            finally { zoneButton.disabled = false; }
+            return;
+        }
         const workerAction = event.target.closest('.reset-password, .delete-worker');
         if (workerAction) {
             const deleting = workerAction.classList.contains('delete-worker');
@@ -438,26 +466,69 @@
     });
 
     function exportReport() {
-        const table = document.getElementById('report-table');
-        if (!table) return;
-        const rows = [...table.querySelectorAll('tr')].filter(row => !row.hidden && !row.querySelector('.empty'))
-            .map(row => [...row.cells].map(cell => cell.textContent));
-        const quote = value => {
-            const safe = String(value ?? '').replace(/^[\s\u0000-\u001f]*[=+\-@]/, match => `'${match}`);
-            return `"${safe.replaceAll('"', '""')}"`;
-        };
-        const csv = '\ufeff' + rows.map(row => row.map(quote).join(',')).join('\r\n');
-        const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = 'safety-event-report.csv';
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const form = document.getElementById('report-filter');
+        if (!form) return;
+        const params = new URLSearchParams(new FormData(form));
+        window.location.assign(`/api/admin/reports/export?${params.toString()}`);
+    }
+
+    async function loadWeatherNotices() {
+        const list = document.getElementById('weather-notices');
+        if (!list) return;
+        try {
+            const notices = await request('/api/admin/weather/notices');
+            list.replaceChildren();
+            if (!notices.length) { list.textContent = '주의 메시지가 없습니다.'; return; }
+            for (const item of notices) {
+                const article = document.createElement('article');
+                const title = document.createElement('strong'); title.textContent = `${item.senderLoginId} · ${time(item.createdAt)}`;
+                const message = document.createElement('p'); message.textContent = item.message;
+                article.append(title, message);
+                if (!item.readAt) {
+                    const button = document.createElement('button'); button.type = 'button'; button.textContent = '읽음';
+                    button.addEventListener('click', async () => {
+                        button.disabled = true;
+                        try { await request(`/api/admin/weather/notices/${item.noticeId}/read`, { method: 'PATCH' }); await loadWeatherNotices(); await updateWeatherUnreadCount(); }
+                        catch (error) { announce(error.message); button.disabled = false; }
+                    });
+                    article.append(button);
+                } else {
+                    const readAt = document.createElement('small'); readAt.textContent = `읽음 · ${time(item.readAt)}`; article.append(readAt);
+                }
+                list.append(article);
+            }
+        } catch (error) { list.textContent = error.message; }
+    }
+
+    async function updateWeatherUnreadCount() {
+        const badge = document.getElementById('weather-unread-count');
+        if (!badge) return;
+        try {
+            const result = await request('/api/admin/weather/notices/unread-count');
+            badge.textContent = result.unreadCount ? `(${result.unreadCount})` : '';
+            badge.hidden = result.unreadCount === 0;
+        } catch (_) { }
+    }
+    updateWeatherUnreadCount();
+
+    const weatherForm = document.getElementById('weather-notice-form');
+    if (weatherForm) {
+        loadWeatherNotices();
+        weatherForm.addEventListener('submit', async event => {
+            event.preventDefault();
+            const button = weatherForm.querySelector('button[type="submit"]'); button.disabled = true;
+            try {
+                const message = String(new FormData(weatherForm).get('message') || '').trim();
+                await request('/api/admin/weather/notices', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message }) });
+                weatherForm.reset(); announce('주의 메시지를 전달했습니다.'); await loadWeatherNotices(); await updateWeatherUnreadCount();
+            } catch (error) { announce(error.message); }
+            finally { button.disabled = false; }
+        });
     }
 
     let freshnessTimer;
     function startFreshnessRefresh() {
-        if (!['workers', 'worker-detail'].includes(pageType) || freshnessTimer) return;
+        if (!['workers', 'worker-detail', 'dashboard', 'alerts', 'connectivity'].includes(pageType) || freshnessTimer) return;
         freshnessTimer = window.setInterval(() => {
             if (document.visibilityState === 'visible') refreshCurrentPage();
         }, 30000);

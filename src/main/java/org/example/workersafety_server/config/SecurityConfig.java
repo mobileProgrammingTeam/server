@@ -23,6 +23,7 @@ import org.example.workersafety_server.security.LoginAttemptFilter;
 import org.example.workersafety_server.security.RequestLogFilter;
 import org.example.workersafety_server.security.AdminAuthenticationLog;
 import org.example.workersafety_server.security.ActorCaptureFilter;
+import org.example.workersafety_server.security.AdminAuthorityRefreshFilter;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import java.time.Clock;
@@ -47,8 +48,9 @@ public class SecurityConfig {
     @Bean UserDetailsService userDetailsService(SafetyService service) {
         return name -> {
             try {
-                var account = service.admin(name);
-                return User.withUsername(account.getAdminLoginId()).password(account.getPasswordHash()).roles("ADMIN").build();
+                var account = service.adminForLogin(name);
+                return User.withUsername(account.getAdminLoginId()).password(account.getPasswordHash())
+                        .roles(account.getRole().name()).disabled(!account.isEnabled() || account.getDeletedAt() != null).build();
             } catch (ApiException e) { throw new UsernameNotFoundException("Invalid credentials"); }
         };
     }
@@ -71,12 +73,17 @@ public class SecurityConfig {
 
     @Bean @Order(2)
     SecurityFilterChain adminSecurity(HttpSecurity http, JdbcTemplate jdbc, PlatformTransactionManager manager, Clock clock,
+                                     SafetyService service,
                                      AdminAuthenticationLog authenticationLog) throws Exception {
         var loginEntry = new LoginUrlAuthenticationEntryPoint("/admin/login");
         return http.authorizeHttpRequests(auth -> auth
                         .requestMatchers("/admin/login", "/css/**", "/js/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/health").permitAll()
-                        .requestMatchers("/admin/**", "/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers("/admin/admins", "/api/admin/admins/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/admin/**").hasAnyRole("ADMIN", "VIEWER")
+                        .requestMatchers(HttpMethod.PATCH, "/api/admin/weather/notices/*/read").hasAnyRole("ADMIN", "VIEWER")
+                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers("/admin/**").hasAnyRole("ADMIN", "VIEWER")
                         .anyRequest().denyAll())
                 .formLogin(form -> form.loginPage("/admin/login").loginProcessingUrl("/admin/login")
                         .usernameParameter("adminId").passwordParameter("password")
@@ -90,6 +97,7 @@ public class SecurityConfig {
                         }).permitAll())
                 .addFilterBefore(new LoginAttemptFilter(jdbc, manager, clock), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new ActorCaptureFilter(), AuthorizationFilter.class)
+                .addFilterBefore(new AdminAuthorityRefreshFilter(service), AuthorizationFilter.class)
                 .logout(logout -> logout.logoutUrl("/admin/logout").logoutSuccessUrl("/admin/login?logout").invalidateHttpSession(true).deleteCookies("JSESSIONID"))
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, e) -> {

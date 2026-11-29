@@ -15,7 +15,12 @@ public interface AccountRepository extends JpaRepository<Account, Long> {
     Optional<Account> findByIdForUpdate(@Param("id") long id);
 
     Optional<Account> findByAdminLoginIdAndRole(String adminLoginId, Role role);
+    Optional<Account> findByAdminLoginId(String adminLoginId);
     boolean existsByRole(Role role);
     boolean existsByRoleAndEnabledTrue(Role role);
     long countByRoleAndEnabledTrue(Role role);
+    java.util.List<Account> findAllByRoleInOrderById(java.util.Collection<Role> roles);
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a from Account a where a.role in :roles order by a.id")
+    java.util.List<Account> lockAllByRoles(@Param("roles") java.util.Collection<Role> roles);
 }

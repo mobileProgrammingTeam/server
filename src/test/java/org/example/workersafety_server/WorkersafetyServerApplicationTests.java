@@ -557,7 +557,7 @@ class WorkersafetyServerApplicationTests {
         mvc.perform(post("/api/worker/me/status").contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("monitoringStatus", "RUNNING",
                         "reportedAt", "2026-01-01T00:00:00Z")))).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/worker/me").header("Authorization", "Bearer " + token))
+        mvc.perform(get("/api/admin/workers/" + id).session(admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.monitoringStatus").isEmpty());
         var body = Map.of("monitoringStatus", "RUNNING", "reportedAt", "2026-01-01T00:00:10Z",
                 "devices", java.util.List.of(Map.of("type", "워치", "lastSeenAt", "2026-01-01T00:00:09Z")));
@@ -588,7 +588,7 @@ class WorkersafetyServerApplicationTests {
         mvc.perform(get("/admin/workers/" + id).session(admin))
                 .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("실행 중")));
         reportMonitoring(token, "STOPPED", "2026-01-01T00:00:12Z").andExpect(status().isOk());
-        mvc.perform(get("/api/worker/me").header("Authorization", "Bearer " + token))
+        mvc.perform(get("/api/admin/workers/" + id).session(admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.monitoringStatus").value("STOPPED"))
                 .andExpect(jsonPath("$.watchLastSeenAt").value("2026-01-01T00:00:09Z"));
         JsonNode another = createWorker(admin);
@@ -629,7 +629,7 @@ class WorkersafetyServerApplicationTests {
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body)))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.eventId").value(eventId))
                 .andExpect(jsonPath("$.processedAt").isNotEmpty());
-        mvc.perform(get("/api/worker/me").header("Authorization", "Bearer " + token))
+        mvc.perform(get("/api/admin/workers/" + id).session(admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.monitoringStatus").value("STOPPED"));
         mvc.perform(post("/api/worker/events").header("Authorization", "Bearer " + token)
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(
@@ -670,7 +670,7 @@ class WorkersafetyServerApplicationTests {
         String token = login(id, created.get("temporaryPassword").asString());
         Instant first = Instant.ofEpochMilli(Instant.now().minusSeconds(600).toEpochMilli());
         Instant next = first.plusSeconds(300);
-        mvc.perform(get("/api/worker/me").header("Authorization", "Bearer " + token))
+        mvc.perform(get("/api/admin/workers/" + id).session(admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.heartRateDataStatus").value("NOT_RECEIVED"));
         reportHeartAssessment(token, "NORMAL", first, first).andExpect(status().isOk())
                 .andExpect(jsonPath("$.heartRateStatus").value("NORMAL"));
@@ -707,7 +707,7 @@ class WorkersafetyServerApplicationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
         jdbc.update("UPDATE worker_profiles SET heart_rate_measured_at = ? WHERE worker_id = ?",
                 Instant.now().minusSeconds(421).toEpochMilli(), id);
-        mvc.perform(get("/api/worker/me").header("Authorization", "Bearer " + token))
+        mvc.perform(get("/api/admin/workers/" + id).session(admin))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.heartRateDataStatus").value("STALE"));
         mvc.perform(get("/admin/workers/" + id).session(admin).param("fragment", "live"))
                 .andExpect(status().isOk()).andExpect(content().string(org.hamcrest.Matchers.containsString("만료")));

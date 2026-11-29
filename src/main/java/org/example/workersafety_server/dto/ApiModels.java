@@ -22,6 +22,10 @@ public final class ApiModels {
                               boolean loginLocked, boolean deleted, MonitoringStatus monitoringStatus,
                               Instant statusReportedAt, Instant lastSeenAt, Instant watchLastSeenAt,
                               HeartRateStatus heartRateStatus, Instant measuredAt, String heartRateDataStatus) { }
+    // Mobile profile excludes loginLocked, deleted, monitoringStatus, statusReportedAt,
+    // lastSeenAt, watchLastSeenAt, heartRateStatus, measuredAt and heartRateDataStatus,
+    // which the current mobile profile parser does not use.
+    public record MobileWorkerInfo(Long workerId, String workerName, String sex, Integer age, boolean enabled) { }
     public record WorkerCreated(Long workerId, String temporaryPassword) {
         @Override public String toString() { return "WorkerCreated[workerId=" + workerId + ", temporaryPassword=[PROTECTED]]"; }
     }

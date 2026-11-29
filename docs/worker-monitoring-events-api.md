@@ -83,7 +83,7 @@ HTTP 200, Cache-Control: no-store
 
 lastSeenAt은 상태·이벤트 API를 정상 수신한 서버 시각이다. 모든 API 호출을 추적하는 전역 접속 시각은 아니다.
 같은 상태 보고의 유효한 재시도도 서버 통신 시각을 갱신하지만 reportedAt과 워치 관측 시각은 새로 만들지 않는다.
-GET /api/worker/me 및 관리자 작업자 조회 WorkerInfo 응답에도 아래 nullable 필드를 추가했다.
+관리자 작업자 조회 WorkerInfo 응답에도 아래 nullable 필드를 추가했다.
 - monitoringStatus: RUNNING / STOPPED / null
 - statusReportedAt: 마지막 앱 상태 보고 시각 또는 null
 - lastSeenAt: 상태·이벤트 API의 마지막 서버 수신 시각 또는 null

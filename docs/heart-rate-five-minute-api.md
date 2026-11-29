@@ -83,7 +83,7 @@ reportedAt 및 기기 시각에 대한 기존 순서·충돌 검증은 유지한
 }
 ~~~
 
-GET /api/worker/me와 기존 관리자 작업자 조회 WorkerInfo에도 heartRateStatus / measuredAt / heartRateDataStatus를 추가한다.
+기존 관리자 작업자 조회 WorkerInfo에도 heartRateStatus / measuredAt / heartRateDataStatus를 추가한다.
 서버는 heartRateDataStatus를 다음처럼 계산한다.
 
 | 상태 | 기준 |

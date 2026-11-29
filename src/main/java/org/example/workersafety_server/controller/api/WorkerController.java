@@ -42,8 +42,10 @@ public class WorkerController {
     public WorkerInfo update(Authentication authentication, @RequestBody Map<String, Object> changes) { return service.updateProfile(id(authentication), changes); }
 
     @GetMapping("/me")
-    public ResponseEntity<WorkerInfo> getProfile(Authentication authentication) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(service.worker(id(authentication)));
+    public ResponseEntity<MobileWorkerInfo> getProfile(Authentication authentication) {
+        WorkerInfo worker = service.worker(id(authentication));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
+                new MobileWorkerInfo(worker.workerId(), worker.workerName(), worker.sex(), worker.age(), worker.enabled()));
     }
 
     @PatchMapping("/me/password")

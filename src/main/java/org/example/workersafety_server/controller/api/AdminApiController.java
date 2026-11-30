@@ -48,11 +48,8 @@ public class AdminApiController {
     public java.util.List<SafetyService.AdminSummary> admins() { return service.admins(); }
 
     @PatchMapping("/me/password")
-    public ResponseEntity<Void> changeMyPassword(@Valid @RequestBody PasswordChange request, Authentication authentication,
-                                                  jakarta.servlet.http.HttpServletRequest servletRequest) {
+    public ResponseEntity<Void> changeMyPassword(@Valid @RequestBody PasswordChange request, Authentication authentication) {
         service.changeAdminPassword(authentication.getName(), request);
-        var session = servletRequest.getSession(false);
-        if (session != null) session.invalidate();
         return ResponseEntity.noContent().build();
     }
 

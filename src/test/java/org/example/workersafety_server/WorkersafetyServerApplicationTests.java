@@ -101,6 +101,46 @@ class WorkersafetyServerApplicationTests {
         assertThatThrownBy(() -> jdbc.update("INSERT INTO worker_profiles(worker_id,worker_name,sex,age) VALUES (?,?,?,?)", -1, "invalid", "U", 1)).isInstanceOf(Exception.class);
     }
 
+    @Test void reportTextSearchCastsWorkerIdAndMatchesOtherFields() throws Exception {
+        MockHttpSession admin = adminSession();
+        long id = createWorker(admin).get("workerId").asLong();
+        long eventId = service.createEvent(id, new org.example.workersafety_server.dto.ApiModels.NewEvent(
+                Instant.now(), org.example.workersafety_server.entity.EventType.FALL_DETECTED, "report-search-sender")).eventId();
+        service.processEvent(eventId, ADMIN, "report-search-memo");
+        mvc.perform(get("/api/admin/reports").session(admin).param("q", Long.toString(id)))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(org.hamcrest.Matchers.greaterThan(0)));
+        mvc.perform(get("/api/admin/reports").session(admin).param("q", "report-search-memo"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test void weatherNoticeFirstPageAndCursorPaginationWork() throws Exception {
+        MockHttpSession admin = adminSession();
+        mvc.perform(get("/api/admin/weather/notices").session(admin)).andExpect(status().isOk());
+        service.sendWeatherNotice(ADMIN, "pagination-one");
+        service.sendWeatherNotice(ADMIN, "pagination-two");
+        mvc.perform(get("/api/admin/weather/notices").session(admin).param("size", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].message").value("pagination-two"));
+        mvc.perform(get("/api/admin/weather/notices").session(admin).param("size", "1").param("beforeNoticeId", "2"))
+                .andExpect(status().isOk());
+    }
+
+    @Test void changingAdminPasswordInvalidatesOtherSessionsForThatAccount() throws Exception {
+        String loginId = "session-review-" + UUID.randomUUID();
+        var created = service.createAdmin(new SafetyService.AdminCreate(loginId, "ADMIN"));
+        String oldPassword = "old-" + UUID.randomUUID();
+        service.changeAdminPassword(loginId, new PasswordChange(created.temporaryPassword(), oldPassword));
+        MockHttpSession first = (MockHttpSession) mvc.perform(post("/admin/login").with(remoteIp("198.51.100.170"))
+                .with(csrf()).param("adminId", loginId).param("password", oldPassword))
+                .andExpect(status().is3xxRedirection()).andReturn().getRequest().getSession(false);
+        MockHttpSession second = (MockHttpSession) mvc.perform(post("/admin/login").with(remoteIp("198.51.100.171"))
+                .with(csrf()).param("adminId", loginId).param("password", oldPassword))
+                .andExpect(status().is3xxRedirection()).andReturn().getRequest().getSession(false);
+        mvc.perform(patch("/api/admin/me/password").session(first).with(csrf()).contentType(MediaType.APPLICATION_JSON)
+                        .content(json.writeValueAsString(Map.of("currentPassword", oldPassword, "newPassword", "new-" + UUID.randomUUID()))))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/admin/admins").session(second)).andExpect(status().isUnauthorized());
+    }
+
     @Test void weatherReportsMissingSiteCoordinatesWithoutCallingProvider() {
         var weather = new WeatherService(json, "현장", "", "");
         assertThatThrownBy(weather::current)

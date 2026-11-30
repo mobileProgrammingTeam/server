@@ -24,6 +24,7 @@ import org.example.workersafety_server.security.RequestLogFilter;
 import org.example.workersafety_server.security.AdminAuthenticationLog;
 import org.example.workersafety_server.security.ActorCaptureFilter;
 import org.example.workersafety_server.security.AdminAuthorityRefreshFilter;
+import org.example.workersafety_server.service.AdminSessionRegistry;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import java.time.Clock;
@@ -74,7 +75,7 @@ public class SecurityConfig {
     @Bean @Order(2)
     SecurityFilterChain adminSecurity(HttpSecurity http, JdbcTemplate jdbc, PlatformTransactionManager manager, Clock clock,
                                      SafetyService service,
-                                     AdminAuthenticationLog authenticationLog) throws Exception {
+                                     AdminAuthenticationLog authenticationLog, AdminSessionRegistry sessionRegistry) throws Exception {
         var loginEntry = new LoginUrlAuthenticationEntryPoint("/admin/login");
         return http.authorizeHttpRequests(auth -> auth
                         .requestMatchers("/admin/login", "/css/**", "/js/**").permitAll()
@@ -90,6 +91,7 @@ public class SecurityConfig {
                         .usernameParameter("adminId").passwordParameter("password")
                         .successHandler((request, response, authentication) -> {
                             authenticationLog.success(request, authentication);
+                            sessionRegistry.register(request.getSession(false), authentication.getName());
                             var account = service.adminForLogin(authentication.getName());
                             response.sendRedirect(request.getContextPath() + (account.isMustChangePassword()
                                     ? "/admin/password-required" : "/admin/dashboard"));
@@ -101,6 +103,14 @@ public class SecurityConfig {
                 .addFilterBefore(new LoginAttemptFilter(jdbc, manager, clock), UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(new ActorCaptureFilter(), AuthorizationFilter.class)
                 .addFilterBefore(new AdminAuthorityRefreshFilter(service), AuthorizationFilter.class)
+                .addFilterAfter((jakarta.servlet.Filter) (request, response, chain) -> {
+                    var servletRequest = (jakarta.servlet.http.HttpServletRequest) request;
+                    var authentication = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+                    if (authentication != null && authentication.isAuthenticated()
+                            && !(authentication instanceof AnonymousAuthenticationToken))
+                        sessionRegistry.register(servletRequest.getSession(false), authentication.getName());
+                    chain.doFilter(request, response);
+                }, AuthorizationFilter.class)
                 .logout(logout -> logout.logoutUrl("/admin/logout").logoutSuccessUrl("/admin/login?logout").invalidateHttpSession(true).deleteCookies("JSESSIONID"))
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint((request, response, e) -> {

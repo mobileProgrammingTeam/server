@@ -46,21 +46,23 @@ public class SafetyService {
     private final SecureRandom random = new SecureRandom();
     private final JdbcTemplate jdbc;
     private final AdminEventStreamHub adminEventStreamHub;
+    private final AdminSessionRegistry adminSessionRegistry;
 
     @Autowired
     public SafetyService(AccountRepository accounts, WorkerProfileRepository workers, SafetyEventRepository events,
                          MobileTokenRepository tokens, PasswordEncoder encoder, Clock clock, TransactionTemplate transactions,
                          @Value("${app.token-ttl:PT12H}") Duration tokenTtl, ApplicationEventPublisher eventPublisher,
-                         JdbcTemplate jdbc, AdminEventStreamHub adminEventStreamHub) {
+                         JdbcTemplate jdbc, AdminEventStreamHub adminEventStreamHub, AdminSessionRegistry adminSessionRegistry) {
         this.accounts = accounts; this.workers = workers; this.events = events; this.tokens = tokens;
         this.encoder = encoder; this.clock = clock; this.transactions = transactions; this.tokenTtl = tokenTtl; this.eventPublisher = eventPublisher;
         this.jdbc = jdbc; this.adminEventStreamHub = adminEventStreamHub;
+        this.adminSessionRegistry = adminSessionRegistry;
     }
 
     public SafetyService(AccountRepository accounts, WorkerProfileRepository workers, SafetyEventRepository events,
                          MobileTokenRepository tokens, PasswordEncoder encoder, Clock clock, TransactionTemplate transactions,
                          Duration tokenTtl, ApplicationEventPublisher eventPublisher, JdbcTemplate jdbc) {
-        this(accounts, workers, events, tokens, encoder, clock, transactions, tokenTtl, eventPublisher, jdbc, null);
+        this(accounts, workers, events, tokens, encoder, clock, transactions, tokenTtl, eventPublisher, jdbc, null, null);
     }
 
     @PostConstruct
@@ -424,7 +426,7 @@ public class SafetyService {
                 var byWorker = cb.like(cb.lower(worker.get("workerName")), "%" + term + "%");
                 var bySender = cb.like(cb.lower(root.get("alertSender")), "%" + term + "%");
                 var byMemo = cb.like(cb.lower(root.get("adminMemo")), "%" + term + "%");
-                var byWorkerId = cb.like(worker.get("id").as(String.class), "%" + term + "%");
+                var byWorkerId = cb.like(cb.function("str", String.class, worker.get("id")), "%" + term + "%");
                 result = cb.and(result, cb.or(byWorker, bySender, byMemo, byWorkerId));
             }
             return result;
@@ -531,7 +533,13 @@ public class SafetyService {
         account.setPasswordHash(encoder.encode(request.newPassword()));
         account.setMustChangePassword(false);
         account.setUpdatedAt(now());
-        closeAdminStreams(account.getAdminLoginId());
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                new org.springframework.transaction.support.TransactionSynchronization() {
+                    @Override public void afterCommit() {
+                        closeAdminStreams(loginId);
+                        adminSessionRegistry.expireNow(loginId);
+                    }
+                });
     }
 
     private void closeAdminStreams(String loginId) {
@@ -701,13 +709,18 @@ public class SafetyService {
         if (size < 1 || size > 100 || (beforeNoticeId != null && beforeNoticeId <= 0))
             throw ApiException.badRequest("메시지 조회 조건을 확인하세요.");
         Account recipient = adminForLogin(loginId);
-        return jdbc.query("select n.notice_id,n.message,n.sender_account_id,a.admin_login_id,n.created_at,r.read_at "
-                        + "from weather_notice_recipients r join weather_notices n on n.notice_id=r.notice_id "
-                        + "join accounts a on a.account_id=n.sender_account_id where r.account_id=? and (? is null or n.notice_id < ?) "
-                        + "order by n.created_at desc,n.notice_id desc limit ?",
+        String sql = "select n.notice_id,n.message,n.sender_account_id,a.admin_login_id,n.created_at,r.read_at "
+                + "from weather_notice_recipients r join weather_notices n on n.notice_id=r.notice_id "
+                + "join accounts a on a.account_id=n.sender_account_id where r.account_id=?";
+        java.util.List<Object> args = new java.util.ArrayList<>();
+        args.add(recipient.getId());
+        if (beforeNoticeId != null) { sql += " and n.notice_id < ?"; args.add(beforeNoticeId); }
+        sql += " order by n.created_at desc,n.notice_id desc limit ?";
+        args.add(size);
+        return jdbc.query(sql,
                 (rs, row) -> new WeatherNoticeSummary(rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getString(4),
                         Instant.ofEpochMilli(rs.getLong(5)),rs.getObject(6)==null?null:Instant.ofEpochMilli(rs.getLong(6))),
-                recipient.getId(),beforeNoticeId,beforeNoticeId,size);
+                args.toArray());
     }
 
     @Transactional(readOnly = true)

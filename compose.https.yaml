@@ -1,0 +1,23 @@
+services:
+  server:
+    ports: !reset []
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+  caddy:
+    image: caddy:2.11.9-alpine
+    environment:
+      HTTPS_DOMAIN: ${HTTPS_DOMAIN:?Set HTTPS_DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/caddy:/etc/caddy:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - server
+    restart: unless-stopped
+volumes:
+  caddy-data:
+  caddy-config:

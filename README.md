@@ -40,7 +40,7 @@ docker compose logs -f server
 docker compose down
 ```
 
-## GCP Compute Engine에서 실행
+## GCP Compute Engine에서 HTTPS로 실행
 
 Linux VM 1대에 Git, Docker Engine, Docker Compose 플러그인을 준비하고 저장소를 클론합니다. 승인된 릴리스 태그로 체크아웃한 뒤 `.env`를 만들고 운영 비밀값을 설정합니다.
 
@@ -52,18 +52,21 @@ cp .env.example .env
 chmod 600 .env
 ```
 
-`.env`에서 `POSTGRES_PASSWORD`, `ADMIN_LOGIN_ID`, `ADMIN_INITIAL_PASSWORD`를 안전한 값으로 설정하고 `SPRING_PROFILES_ACTIVE=prod`로 지정합니다. 날씨 조회를 쓸 때는 현장의 위도와 경도를 설정합니다. `.env`를 저장소에 커밋하거나 로그에 출력하지 않습니다.
+`.env`에서 `POSTGRES_PASSWORD`, `ADMIN_LOGIN_ID`, `ADMIN_INITIAL_PASSWORD`를 안전한 값으로 설정하고 `HTTPS_DOMAIN`을 DuckDNS 호스트명(예: `workersafety.duckdns.org`), `ACME_EMAIL`을 인증서 운영 연락처로 지정합니다. `SPRING_PROFILES_ACTIVE=prod`도 설정합니다. 날씨 조회를 쓸 때는 현장의 위도와 경도를 설정합니다. `.env`를 저장소에 커밋하거나 로그에 출력하지 않습니다.
 
 ```bash
-docker compose up -d --build
-docker compose ps
-docker compose logs --tail=100 server
-curl --fail http://127.0.0.1:8081/health
+docker compose -f compose.yaml -f compose.https.yaml config --quiet
+docker compose -f compose.yaml -f compose.https.yaml up -d --build
+docker compose -f compose.yaml -f compose.https.yaml ps
+docker compose -f compose.yaml -f compose.https.yaml logs --tail=100 caddy server
+curl --fail --show-error "https://${HTTPS_DOMAIN}/health"
 ```
 
-Compose는 DB 포트만 VM의 loopback에 공개하고 서버는 VM 인터페이스의 8081 포트에 공개합니다. VM 방화벽과 GCP 방화벽은 필요한 외부 HTTPS 프록시만 허용하도록 구성합니다. 직접 인터넷에 공개하는 경우 8081 포트는 외부에 열지 말고 TLS 프록시 뒤에 둡니다. 관리자 로그인과 세션을 사용하는 관리 화면은 HTTPS 접속이 필요합니다. SSE 프록시는 응답 버퍼링을 끄고 연결 유지 시간을 25초 heartbeat보다 길게 설정합니다. VM 한 대에서 서버 하나만 실행합니다.
+DuckDNS A 레코드는 VM의 고정 외부 IPv4 주소를 가리켜야 합니다. 서비스하지 않는 IPv6의 잘못된 AAAA 레코드는 제거합니다. GCP와 VM 방화벽에서 TCP 80·443을 Caddy에 허용하고 8081, DB, Caddy 관리 포트 2019는 외부에 열지 않습니다. HTTP 요청은 Caddy가 HTTPS로 전환합니다. 클라이언트는 인증 정보와 토큰을 처음부터 `https://${HTTPS_DOMAIN}`으로 보내야 합니다. Caddy의 인증서 데이터는 `caddy-data` 볼륨에 보관하므로 `docker compose down -v`를 실행하지 않습니다. 관리자 SSE는 25초 heartbeat와 5분 연결 만료·재연결을 점검합니다. Docker Compose v2.24.4 이상을 사용합니다.
 
-서버를 갱신할 때 새 태그를 체크아웃하고 같은 Compose 명령으로 다시 빌드합니다. `docker compose down`은 DB 볼륨을 유지합니다. `docker compose down -v`는 운영 데이터를 삭제하므로 사용하지 않습니다. 이전 이미지로 롤백하기 전에 새 스키마와 호환되는지 확인하고, DB 복원은 백업과 복원 범위를 확인한 뒤 수행합니다.
+서버를 갱신할 때 새 태그를 체크아웃하고 같은 두 Compose 파일을 지정해 다시 빌드합니다. `docker compose down`은 DB와 Caddy 인증서 볼륨을 유지합니다. `docker compose down -v`는 운영 데이터와 인증서 저장소를 삭제하므로 사용하지 않습니다. 이전 이미지로 롤백하기 전에 새 스키마와 호환되는지 확인하고, DB 복원은 백업과 복원 범위를 확인한 뒤 수행합니다.
+
+HTTP에서 HTTPS로의 전환, 공개 인증서 발급, 관리자 로그인·쿠키, 근로자 앱 HTTPS 요청, SSE 자동 갱신을 외부 클라이언트에서 확인합니다. Caddy 갱신 로그를 주기적으로 확인하고 인증서 만료 시각을 점검합니다. 로컬 개발은 기존 기본 Compose 파일만 사용하며 `http://localhost:8081`로 접속합니다.
 
 ## API
 
